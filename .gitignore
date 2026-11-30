@@ -1,0 +1,14 @@
+# Личные пути, параметры среды и рабочие данные.
+local/
+.env
+.env.*
+!.env.example
+
+# Временные рабочие папки и настройки конкретного компьютера.
+.worktrees/
+.agents/worktrees/
+.claude/worktrees/
+.claude/settings.local.json
+.DS_Store
+Thumbs.db
+__pycache__/
