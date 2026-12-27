@@ -7,9 +7,10 @@
 #   worktree.sh new <имя>     создать рабочую папку и ветку agent/<имя>
 #   worktree.sh sync          перенести свою ветку на актуальную основную
 #   worktree.sh merge <имя>   объединить локально, если нет origin
-#   worktree.sh remove <имя>  убрать папку и ветку после объединения
+#   worktree.sh finish <имя>  проверка и вопрос об очистке без удаления
+#   worktree.sh remove <имя> --local|--remote <код>  только после согласия
 #
-# При наличии origin проверяется его основная ветка. Скрипт не делает push.
+# Перед командой допустимо --base <ветка>. Только remove --remote меняет origin.
 # Если проект содержит Scripts/worktree.sh, используйте его собственный скрипт.
 set -euo pipefail
 
@@ -33,24 +34,50 @@ fi
 
 has_remote() { git remote get-url "$REMOTE" > /dev/null 2>&1; }
 
-detect_base() {
-  local ref name
+# Явная цель, настройка проекта, фактическая ветка по умолчанию.
+BASE=$(git config --local --get agenthome.base || true)
+if [[ "${1:-check}" == --base ]]; then
+  [[ -n "${2:-}" ]] || die "нужно имя целевой ветки"
+  BASE="$2"
+  shift 2
+fi
+if ! has_remote && [[ -n "$(git remote)" ]]; then
+  die "нет origin при других remote — уточните репозиторий"
+fi
+if [[ -z "$BASE" ]]; then
   if has_remote; then
-    ref=$(git symbolic-ref -q --short "refs/remotes/$REMOTE/HEAD" || true)
-    if [[ -n "$ref" ]]; then echo "${ref#"$REMOTE"/}"; return; fi
-    for name in main master; do
-      if git show-ref -q --verify "refs/remotes/$REMOTE/$name"; then echo "$name"; return; fi
-    done
+    BASE=$(git ls-remote --symref "$REMOTE" HEAD 2>/dev/null |
+      awk '$1 == "ref:" && $3 == "HEAD" {sub(/^refs\/heads\//,"",$2); print $2}') || BASE=""
+    if [[ -z "$BASE" && "${1:-check}" == check ]]; then
+      BASE=$(git symbolic-ref -q "refs/remotes/$REMOTE/HEAD" || true)
+      BASE=${BASE#refs/remotes/$REMOTE/}
+    fi
+  else
+    # Без сервера и явной настройки не выбираем между несколькими кандидатами.
+    BASE=$(git for-each-ref --format='%(refname:lstrip=2)' refs/heads |
+      awk '!/^agent\// {name=$0; n++} END {if (n==1) print name}')
   fi
-  for name in main master; do
-    if git show-ref -q --verify "refs/heads/$name"; then echo "$name"; return; fi
-  done
-  return 1
-}
+fi
+[[ -n "$BASE" ]] || die "целевая ветка неоднозначна — уточните ее и укажите --base"
+[[ "$BASE" != -* ]] && git check-ref-format "refs/heads/$BASE" >/dev/null 2>&1 \
+  || die "недопустимое имя целевой ветки"
 
-BASE=$(detect_base) || die "не найдена основная ветка (main или master)"
+case "${1:-check}" in
+  finish|remove)
+    exec python3 -I "$(dirname "$0")/worktree_cleanup.py" "$BASE" "$@"
+    ;;
+esac
+
 TARGET="$BASE"
-if has_remote && git show-ref -q --verify "refs/remotes/$REMOTE/$BASE"; then TARGET="$REMOTE/$BASE"; fi
+if has_remote; then
+  TARGET="$REMOTE/$BASE"
+  if ! git show-ref -q --verify "refs/remotes/$TARGET"; then
+    git fetch -q --no-tags "$REMOTE" "refs/heads/$BASE:refs/remotes/$TARGET" 2>/dev/null \
+      || die "целевая ветка недоступна на origin"
+  fi
+else
+  git show-ref -q --verify "refs/heads/$BASE" || die "нет указанной локальной ветки"
+fi
 
 refresh() {
   has_remote || return 0
@@ -137,7 +164,7 @@ cmd_check() {
         git log --no-show-signature -n 5 --format='      %h' "$TARGET..$branch"
         problems=$((problems + 1))
       elif [[ "$path" != "$MAIN" && "$dirty" == 0 ]]; then
-        note "все влито — папку можно убрать с согласия пользователя"
+        note "перед предложением очистки проверьте задачу командой finish"
       fi
       if [[ "$b" != 0 ]]; then note "$TARGET впереди на $b"; fi
     fi
@@ -264,46 +291,7 @@ cmd_merge() {
     || die "в основной папке незакоммиченные правки — разобрать их с пользователем"
   git -C "$MAIN" merge -q --ff-only "$branch" >/dev/null 2>&1 \
     || die "не удалось объединить ветки перемоткой вперед"
-  echo "Ветка $branch влита в $BASE."
-}
-
-cmd_remove() {
-  local name="${1:-}" hit path branch flags extra
-  [[ -n "$name" ]] || die "укажите имя: worktree.sh remove <имя>"
-  refresh
-  hit=$(resolve "$name")
-  [[ -n "$hit" ]] || die "рабочая папка не найдена"
-  IFS="$SEP" read -r path branch flags <<< "$hit"
-  [[ "$path" != "$MAIN" ]] || die "это основная папка"
-  [[ "$HERE" != "$path" ]] || die "вы в удаляемой папке — запустите из основной папки"
-  [[ "$flags" != *locked* ]] || die "папка заблокирована: в ней работает программа-агент"
-  [[ -n "$branch" ]] || die "папка без ветки — ее коммиты могут потеряться, разобрать вручную"
-
-  if [[ "$(dirty_count "$path")" != 0 ]]; then
-    echo "Есть незакоммиченные изменения — папка не тронута." >&2
-    exit 1
-  fi
-  if [[ "$(missing "$branch")" != 0 ]]; then
-    echo "Коммитов ветки $branch нет в $TARGET — папка не тронута:" >&2
-    git log --no-show-signature -n 20 --format='  %h' "$TARGET..$branch" >&2
-    exit 1
-  fi
-  # Игнорируемые файлы git worktree remove стирает молча: .env, архивы, данные.
-  extra=$(git -C "$path" -c core.quotePath=false status --porcelain --ignored | sed -n 's/^!! //p' \
-    | grep -vE '(^|/)(node_modules|\.pnpm-store|\.turbo|\.venv|venv|dist[^/]*|build|coverage|htmlcov|test-results|playwright-report|__pycache__|\.[a-z]+_cache|[^/]+\.egg-info)/$|\.(pyc|log|tsbuildinfo)$|(^|/)(\.coverage|\.DS_Store)$' || true)
-  if [[ -n "$extra" && "${2:-}" != --drop-ignored ]]; then
-    echo "Есть игнорируемые файлы — папка не тронута." >&2
-    echo "Нужное перенести; если все лишнее: worktree.sh remove $name --drop-ignored" >&2
-    exit 1
-  fi
-
-  git worktree remove "$path" >/dev/null 2>&1 \
-    || die "Git не убрал папку (например, в ней скачаны submodule) — решать с пользователем"
-  git branch -q -D "$branch"   # содержание ветки уже в основной, проверено выше
-  echo "Убраны рабочая папка и ветка $branch."
-  if git show-ref -q --verify "refs/remotes/$REMOTE/$branch"; then
-    note "копия ветки на GitHub осталась, удалить ее — только по просьбе пользователя"
-  fi
+  echo "Ветка $branch влита в $BASE. После проверок выполните finish и спросите об очистке."
 }
 
 case "${1:-check}" in
@@ -311,6 +299,5 @@ case "${1:-check}" in
   new)    cmd_new "${2:-}" ;;
   sync)   cmd_sync ;;
   merge)  cmd_merge "${2:-}" ;;
-  remove) cmd_remove "${2:-}" "${3:-}" ;;
-  *)      die "неизвестная команда; есть: check, new, sync, merge, remove" ;;
+  *)      die "неизвестная команда; есть: check, new, sync, merge, finish, remove" ;;
 esac

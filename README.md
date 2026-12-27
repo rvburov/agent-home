@@ -26,6 +26,7 @@ agent-home/
 │   ├── install-privacy-hooks.sh
 │   ├── privacy-hook.sh
 │   ├── privacy-review.py
+│   ├── worktree_cleanup.py
 │   └── worktree.sh
 ├── skills/
 │   ├── index.md
@@ -38,7 +39,9 @@ agent-home/
 │   ├── document-data-check/SKILL.md
 │   ├── cross-repo-change/SKILL.md
 │   └── update-memory/SKILL.md
-├── tests/test_privacy_review.py
+├── tests/
+│   ├── test_privacy_review.py
+│   └── test_worktree_cleanup.py
 ├── templates/
 │   ├── privacy/                  # исключения для Git, Docker и проверка CI
 │   ├── project-instructions.md
@@ -152,6 +155,11 @@ git config --local user.email 'project-bot@example.invalid'
 Если у проекта нет собственного инструмента для рабочих папок Git, можно
 использовать [worktree.sh](scripts/worktree.sh). Его запускают из целевого
 проекта. Команды и порядок работы описаны в [правилах совместной разработки](rules/multi-agent-development.md).
+
+Имя целевой ветки определяется для каждого проекта. После слияния и проверок
+агент оценивает размер папки задачи через `finish` и спрашивает, что удалить
+локально и на сервере. Без согласия всё сохраняется. История задачи в общей
+памяти остаётся доступной после удаления рабочей папки.
 
 ## Локальная память
 
