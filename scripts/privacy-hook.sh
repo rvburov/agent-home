@@ -1,9 +1,10 @@
 #!/bin/sh
 set -eu
-review="$(dirname "$0")/agent-home-review.py"
+hooks=$(dirname "$0")
 case "$(basename "$0")" in
-  pre-commit) exec python3 -I "$review" staged ;;
-  commit-msg) exec python3 -I "$review" message "$1" ;;
-  pre-push) exec python3 -I "$review" push ;;
+  pre-commit) set -- staged ;;
+  commit-msg) set -- message "$1" ;;
+  pre-push) set -- push ;;
   *) exit 2 ;;
 esac
+exec sh "$hooks/agent-home-python.sh" "$hooks/agent-home-review.py" "$@"

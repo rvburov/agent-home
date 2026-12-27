@@ -28,7 +28,7 @@ MAIN=$(git worktree list --porcelain | sed -n '1s/^worktree //p')
 HERE=$(git rev-parse --show-toplevel)
 AGENTS_ROOT="$MAIN/.agents/worktrees"
 
-if [[ -n "$(git -C "$MAIN" ls-files Scripts/worktree.sh)" ]]; then
+if [[ "$(git -C "$MAIN" ls-files Scripts/worktree.sh)" == Scripts/worktree.sh ]]; then
   die "у проекта свой скрипт — Scripts/worktree.sh"
 fi
 
@@ -64,7 +64,7 @@ fi
 
 case "${1:-check}" in
   finish|remove)
-    exec python3 -I "$(dirname "$0")/worktree_cleanup.py" "$BASE" "$@"
+    exec sh "$(dirname "$0")/run-python.sh" "$(dirname "$0")/worktree_cleanup.py" "$BASE" "$@"
     ;;
 esac
 

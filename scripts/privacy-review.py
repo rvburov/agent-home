@@ -116,6 +116,11 @@ def identity(raw):
     return raw.rsplit(b" ", 2)[0].decode("utf-8", "replace")
 
 
+def safe_identity(raw):
+    pair = identity(raw)
+    return pair in NEUTRAL or bool(GITHUB_ALIAS.fullmatch(pair))
+
+
 def read_blob(batch, oid):
     # Query size first so an oversized blob never has to pass through Python.
     for command in (b"info", b"contents"):
@@ -142,8 +147,7 @@ class Review:
         print(f"{label} — {location}")
 
     def author(self, role, raw, location):
-        pair = identity(raw)
-        if pair not in NEUTRAL and not GITHUB_ALIAS.fullmatch(pair):
+        if not safe_identity(raw):
             self.report("непроверенное авторство", f"{location} · {role}")
 
     def text(self, data, location, sample=False):

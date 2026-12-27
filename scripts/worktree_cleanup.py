@@ -3,6 +3,7 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 
@@ -47,10 +48,48 @@ def remote_state(base, ref):
     return tips[base], tips.get(ref), urls
 
 
+def windows_folder_size(folder):
+    """Check exclusive read access without modifying files or following junctions."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    open_file = kernel.CreateFileW
+    open_file.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                          wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+    open_file.restype = wintypes.HANDLE
+    close = kernel.CloseHandle
+    close.argtypes = (wintypes.HANDLE,)
+    close.restype = wintypes.BOOL
+    generic_read, open_existing = 0x80000000, 3
+    backup_semantics, open_reparse_point = 0x02000000, 0x00200000
+    total = 0
+    pending = [folder]
+    while pending:
+        path = pending.pop()
+        info = path.lstat()
+        require(not info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT,
+                "Найдена ссылка или точка подключения. Проверьте папку вручную.")
+        handle = open_file(str(path), generic_read, 0, None, open_existing,
+                           backup_semantics | open_reparse_point, None)
+        require(handle != wintypes.HANDLE(-1).value,
+                "Папку или файл использует процесс либо доступ ограничен. Очистка остановлена.")
+        require(close(handle), "Не удалось завершить проверку занятости.")
+        if stat.S_ISDIR(info.st_mode):
+            pending.extend(path.iterdir())
+        else:
+            total += info.st_size
+    return (total + 1023) // 1024
+
+
 def folder_state(tree, folder):
     require("locked" not in tree and "prunable" not in tree, "Рабочая папка заблокирована или недоступна.")
     require(folder.is_dir() and folder.resolve() == folder, "Проверьте расположение рабочей папки.")
-    size = int(subprocess.check_output(["du", "-sk", folder], stderr=subprocess.DEVNULL).split()[0])
+    require(folder not in (Path.cwd(), *Path.cwd().parents), "Выполните проверку из основной папки.")
+    if os.name == "nt":
+        size = windows_folder_size(folder)
+    else:
+        size = int(subprocess.check_output(["du", "-sk", folder], stderr=subprocess.DEVNULL).split()[0])
     print(f"Рабочая папка занимает {size} КиБ, включая кеши и сборки.")
     status = git("-C", folder, "status", "--porcelain", "-z", "--untracked-files=all",
                  "--ignore-submodules=none")
@@ -68,13 +107,13 @@ def folder_state(tree, folder):
                    "BISECT_START", "sequencer", "index.lock"):
         entry = git("-C", folder, "rev-parse", "--path-format=absolute", "--git-path", marker)
         require(not Path(os.fsdecode(entry.rstrip(b"\n"))).exists(), "В папке не завершена операция Git.")
-    require(folder not in (Path.cwd(), *Path.cwd().parents), "Выполните проверку из основной папки.")
-    try:
-        busy = subprocess.run(["lsof", "-nP", "-t", "+D", folder], capture_output=True, timeout=30)
-    except (OSError, subprocess.TimeoutExpired):
-        raise SystemExit("Не удалось проверить занятость через lsof. Очистка остановлена.")
-    require(not busy.stdout, "Папку использует процесс. Закройте его перед очисткой.")
-    require(busy.returncode == 1 and not busy.stderr, "Не удалось подтвердить, что папка свободна.")
+    if os.name != "nt":
+        try:
+            busy = subprocess.run(["lsof", "-nP", "-t", "+D", folder], capture_output=True, timeout=30)
+        except (OSError, subprocess.TimeoutExpired):
+            raise SystemExit("Не удалось проверить занятость через lsof. Очистка остановлена.")
+        require(not busy.stdout, "Папку использует процесс. Закройте его перед очисткой.")
+        require(busy.returncode == 1 and not busy.stderr, "Не удалось подтвердить, что папка свободна.")
     info = folder.stat()
     return size, (info.st_dev, info.st_ino, ignored)
 
@@ -93,7 +132,7 @@ def main(base, action, name, *options):
     folder = root / ".agents" / "worktrees" / name
     require(ref not in (base_ref, primary.get("branch")), "Удалять основную или целевую ветку нельзя.")
     require(git("rev-parse", "--is-shallow-repository").strip() == b"false", "Нужна полная история.")
-    trees = [t for t in others if t.get("branch") == ref or t["worktree"] == str(folder)]
+    trees = [t for t in others if t.get("branch") == ref or Path(t["worktree"]) == folder]
     require(len(trees) <= 1, "Ветка используется несколькими рабочими папками.")
     local = []
     for row in git("for-each-ref", "--format=%(refname) %(objectname) %(symref)", ref).decode().splitlines():
@@ -106,7 +145,7 @@ def main(base, action, name, *options):
     size, folder_id = 0, None
     if trees:
         tree = trees[0]
-        require(tree.get("branch") == ref and tree["worktree"] == str(folder) and local == [tree["HEAD"]],
+        require(tree.get("branch") == ref and Path(tree["worktree"]) == folder and local == [tree["HEAD"]],
                 "Ветка и папка задачи не совпадают.")
         size, folder_id = folder_state(tree, folder)
     else:
