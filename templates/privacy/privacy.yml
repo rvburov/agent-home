@@ -1,0 +1,56 @@
+name: Privacy review
+
+on:
+  pull_request:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  privacy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require a pinned, trusted scanner
+        shell: bash
+        env:
+          SOURCE: ${{ vars.PRIVACY_SOURCE }}
+          REVISION: ${{ vars.PRIVACY_REVISION }}
+        run: |
+          [[ "$SOURCE" =~ ^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$ ]]
+          [[ "$REVISION" =~ ^[a-f0-9]{40}$ ]]
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: guard
+          repository: ${{ vars.PRIVACY_SOURCE }}
+          ref: ${{ vars.PRIVACY_REVISION }}
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: project
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check every outgoing commit
+        working-directory: project
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          TIP: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          scanner=../guard/scripts/privacy-review.py
+          if [[ -z "$BASE" || "$BASE" =~ ^0+$ || "$GITHUB_REF" == refs/tags/* ]]; then
+            python3 -I "$scanner" history
+          else
+            python3 -I "$scanner" range "$BASE" "$TIP"
+          fi
+
+  # Move the existing release steps into this dependent job, or add
+  # needs: privacy to the real publishing job in this same workflow.
+  publish:
+    needs: privacy
+    if: github.event_name == 'push' && github.ref_type == 'branch' && !github.event.deleted
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo 'Privacy review passed. This template does not deploy anything.'

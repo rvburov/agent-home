@@ -1,0 +1,22 @@
+# Merge with existing rules. Keep only reviewed synthetic configuration.
+.env
+.env.*
+!.env.example
+*.env
+*.session
+*.session-journal
+*.session-wal
+*.session-shm
+cookies.txt
+cookies.json
+.netrc
+.npmrc
+id_rsa
+id_ed25519
+id_ecdsa
+*.key
+*.p12
+*.pfx
+*private*.pem
+secrets/
+memory/

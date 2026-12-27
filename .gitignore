@@ -14,3 +14,23 @@
 .DS_Store
 Thumbs.db
 __pycache__/
+
+# Сеансы, локальные настройки доступа и ключи.
+*.env
+*.session
+*.session-*
+cookies.txt
+cookies.json
+.netrc
+.npmrc
+.ssh/
+.aws/
+id_rsa
+id_ed25519
+id_ecdsa
+*.key
+*.p12
+*.pfx
+*private*.pem
+secrets/
+*.log

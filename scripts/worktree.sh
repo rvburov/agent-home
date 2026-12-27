@@ -28,7 +28,7 @@ HERE=$(git rev-parse --show-toplevel)
 AGENTS_ROOT="$MAIN/.agents/worktrees"
 
 if [[ -n "$(git -C "$MAIN" ls-files Scripts/worktree.sh)" ]]; then
-  die "у проекта свой скрипт — Scripts/worktree.sh ${1:-check}"
+  die "у проекта свой скрипт — Scripts/worktree.sh"
 fi
 
 has_remote() { git remote get-url "$REMOTE" > /dev/null 2>&1; }
@@ -74,7 +74,7 @@ resolve() {
   hit=$(worktrees | awk -F '\037' -v n="$1" '
     { k = split($1, s, "/") } $2 == n || $2 == "agent/" n || s[k] == n')
   if [[ $(printf '%s\n' "$hit" | awk 'NF { c++ } END { print c + 0 }') -gt 1 ]]; then
-    die "имени $1 подходят несколько папок — укажите ветку целиком"
+    die "найдено несколько папок — укажите ветку целиком"
   fi
   printf '%s' "$hit"
 }
@@ -105,7 +105,7 @@ cmd_check() {
   local path branch flags dirty n b when problems=0 claims shared old=0
   refresh
   claims=$(mktemp)
-  echo "Проект: $MAIN, основная ветка: $TARGET"
+  echo "Основная ветка: $TARGET"
 
   while IFS="$SEP" read -r path branch flags; do
     echo
@@ -116,8 +116,7 @@ cmd_check() {
         problems=$((problems + 1))
       fi
     else
-      echo "[папка] $path"
-      note "ветка ${branch:-(без ветки)}"
+      echo "[рабочая папка] ветка ${branch:-(без ветки)}"
     fi
     if [[ "$flags" == *prunable* ]]; then
       note "ВНИМАНИЕ: папки на диске нет, а Git ее помнит (git worktree prune)"
@@ -128,7 +127,6 @@ cmd_check() {
     dirty=$(dirty_count "$path")
     if [[ "$dirty" != 0 ]]; then
       note "НЕ ЗАКОММИЧЕНО изменений: $dirty"
-      git -C "$path" status --short | sed -n '1,10s/^/      /p'
       problems=$((problems + 1))
     fi
     if [[ -n "$branch" ]]; then
@@ -136,14 +134,14 @@ cmd_check() {
       b=$(git rev-list --count "$branch..$TARGET")
       if [[ "$n" != 0 ]]; then
         note "НЕ В $TARGET коммитов: $n"
-        git log -n 5 --format='      %h %s' "$TARGET..$branch"
+        git log --no-show-signature -n 5 --format='      %h' "$TARGET..$branch"
         problems=$((problems + 1))
       elif [[ "$path" != "$MAIN" && "$dirty" == 0 ]]; then
         note "все влито — папку можно убрать с согласия пользователя"
       fi
       if [[ "$b" != 0 ]]; then note "$TARGET впереди на $b"; fi
     fi
-    touched "$branch" "$path" | sort -u | sed "s|\$|$SEP${branch:-$path}|" >> "$claims"
+    touched "$branch" "$path" | sort -u | sed "s|\$|$SEP${branch:-HEAD}|" >> "$claims"
   done < <(worktrees)
 
   # Ветки без папки: местные и на GitHub.
@@ -160,7 +158,7 @@ cmd_check() {
     if (( when < $(date +%s) - RECENT_DAYS * 86400 )); then old=$((old + 1)); continue; fi
     echo
     echo "[ветка без папки] $branch"
-    note "НЕ В $TARGET коммитов: $n, последний: $(git log -1 --format='%s' "$branch")"
+    note "НЕ В $TARGET коммитов: $n, последний: $(git rev-parse --short "$branch")"
     problems=$((problems + 1))
     touched "$branch" | sort -u | sed "s|\$|$SEP$branch|" >> "$claims"
   done < <(git for-each-ref refs/heads "refs/remotes/$REMOTE" \
@@ -172,7 +170,7 @@ cmd_check() {
 
   shared=$(awk -F '\037' '
     { c[$1]++; who[$1] = who[$1] (c[$1] > 1 ? ", " : "") $2 }
-    END { for (f in c) if (c[f] > 1) print "  " f " — " who[f] }' "$claims" | sort)
+    END { for (f in c) if (c[f] > 1) print "  " who[f] }' "$claims" | sort)
   rm -f "$claims"
   if [[ -n "$shared" ]]; then
     echo
@@ -215,12 +213,13 @@ cmd_new() {
       || git show-ref -q --verify "refs/remotes/$REMOTE/$branch"; then
     die "ветка $branch уже есть — возьмите другое имя"
   fi
-  [[ ! -e "$dest" ]] || die "папка $dest уже есть"
+  [[ ! -e "$dest" ]] || die "папка для этой ветки уже есть"
 
   ignore_worktrees
   mkdir -p "$AGENTS_ROOT"
-  git worktree add -q --no-track -b "$branch" "$dest" "$TARGET"
-  echo "Создана рабочая папка: $dest"
+  git worktree add -q --no-track -b "$branch" "$dest" "$TARGET" >/dev/null 2>&1 \
+    || die "не удалось создать рабочую папку"
+  echo "Создана рабочая папка относительно корня проекта: .agents/worktrees/$name"
   echo "Ветка: $branch от $TARGET ($(git rev-parse --short "$TARGET"))"
   if [[ -f "$dest/.gitmodules" ]]; then
     note "вложенные репозитории (submodule) не скачаны; без нужды не скачивать: они большие"
@@ -239,8 +238,8 @@ cmd_sync() {
   [[ -n "$branch" ]] || die "папка не на ветке"
   [[ -z "$(git status --porcelain --untracked-files=no)" ]] || die "есть незакоммиченные правки — сначала коммит"
   refresh
-  if ! git rebase -q "$TARGET"; then
-    echo "Конфликт при переносе на $TARGET. Разрешить по смыслу и git rebase --continue," >&2
+  if ! git rebase -q "$TARGET" >/dev/null 2>&1; then
+    echo "Не удалось перенести на $TARGET. При конфликте решить его и выполнить git rebase --continue," >&2
     echo "или отменить перенос: git rebase --abort." >&2
     exit 1
   fi
@@ -254,16 +253,17 @@ cmd_merge() {
   fi
   [[ -n "$name" ]] || die "укажите имя: worktree.sh merge <имя>"
   hit=$(resolve "$name")
-  [[ -n "$hit" ]] || die "нет рабочей папки $name"
+  [[ -n "$hit" ]] || die "рабочая папка не найдена"
   IFS="$SEP" read -r path branch _flags <<< "$hit"
   [[ "$path" != "$MAIN" && -n "$branch" ]] || die "нечего вливать: это основная папка или папка без ветки"
-  [[ "$(dirty_count "$path")" == 0 ]] || die "в $path есть незакоммиченное — сначала коммит"
+  [[ "$(dirty_count "$path")" == 0 ]] || die "в рабочей папке есть незакоммиченное — сначала коммит"
   git merge-base --is-ancestor "$BASE" "$branch" \
     || die "$BASE ушла вперед — сначала sync в рабочей папке и проверки"
   [[ "$(git -C "$MAIN" branch --show-current)" == "$BASE" ]] || die "основная папка не на $BASE"
   [[ -z "$(git -C "$MAIN" status --porcelain --untracked-files=no)" ]] \
     || die "в основной папке незакоммиченные правки — разобрать их с пользователем"
-  git -C "$MAIN" merge -q --ff-only "$branch"
+  git -C "$MAIN" merge -q --ff-only "$branch" >/dev/null 2>&1 \
+    || die "не удалось объединить ветки перемоткой вперед"
   echo "Ветка $branch влита в $BASE."
 }
 
@@ -272,37 +272,35 @@ cmd_remove() {
   [[ -n "$name" ]] || die "укажите имя: worktree.sh remove <имя>"
   refresh
   hit=$(resolve "$name")
-  [[ -n "$hit" ]] || die "нет рабочей папки $name (git worktree list)"
+  [[ -n "$hit" ]] || die "рабочая папка не найдена"
   IFS="$SEP" read -r path branch flags <<< "$hit"
   [[ "$path" != "$MAIN" ]] || die "это основная папка"
-  [[ "$HERE" != "$path" ]] || die "вы внутри $path — запустите из основной папки"
+  [[ "$HERE" != "$path" ]] || die "вы в удаляемой папке — запустите из основной папки"
   [[ "$flags" != *locked* ]] || die "папка заблокирована: в ней работает программа-агент"
   [[ -n "$branch" ]] || die "папка без ветки — ее коммиты могут потеряться, разобрать вручную"
 
   if [[ "$(dirty_count "$path")" != 0 ]]; then
-    echo "В $path есть незакоммиченное — папка не тронута:" >&2
-    git -C "$path" status --short | sed -n '1,20p' >&2
+    echo "Есть незакоммиченные изменения — папка не тронута." >&2
     exit 1
   fi
   if [[ "$(missing "$branch")" != 0 ]]; then
     echo "Коммитов ветки $branch нет в $TARGET — папка не тронута:" >&2
-    git log -n 20 --format='  %h %s' "$TARGET..$branch" >&2
+    git log --no-show-signature -n 20 --format='  %h' "$TARGET..$branch" >&2
     exit 1
   fi
   # Игнорируемые файлы git worktree remove стирает молча: .env, архивы, данные.
   extra=$(git -C "$path" -c core.quotePath=false status --porcelain --ignored | sed -n 's/^!! //p' \
     | grep -vE '(^|/)(node_modules|\.pnpm-store|\.turbo|\.venv|venv|dist[^/]*|build|coverage|htmlcov|test-results|playwright-report|__pycache__|\.[a-z]+_cache|[^/]+\.egg-info)/$|\.(pyc|log|tsbuildinfo)$|(^|/)(\.coverage|\.DS_Store)$' || true)
   if [[ -n "$extra" && "${2:-}" != --drop-ignored ]]; then
-    echo "В $path есть файлы, которых нет в Git, — папка не тронута:" >&2
-    printf '%s\n' "$extra" | sed -n '1,20s/^/  /p' >&2
+    echo "Есть игнорируемые файлы — папка не тронута." >&2
     echo "Нужное перенести; если все лишнее: worktree.sh remove $name --drop-ignored" >&2
     exit 1
   fi
 
-  git worktree remove "$path" \
+  git worktree remove "$path" >/dev/null 2>&1 \
     || die "Git не убрал папку (например, в ней скачаны submodule) — решать с пользователем"
   git branch -q -D "$branch"   # содержание ветки уже в основной, проверено выше
-  echo "Убраны папка $path и ветка $branch."
+  echo "Убраны рабочая папка и ветка $branch."
   if git show-ref -q --verify "refs/remotes/$REMOTE/$branch"; then
     note "копия ветки на GitHub осталась, удалить ее — только по просьбе пользователя"
   fi
@@ -314,5 +312,5 @@ case "${1:-check}" in
   sync)   cmd_sync ;;
   merge)  cmd_merge "${2:-}" ;;
   remove) cmd_remove "${2:-}" "${3:-}" ;;
-  *)      die "неизвестная команда «$1»; есть: check, new, sync, merge, remove" ;;
+  *)      die "неизвестная команда; есть: check, new, sync, merge, remove" ;;
 esac

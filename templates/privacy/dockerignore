@@ -1,0 +1,24 @@
+# Build context. Inject required credentials separately with secret mounts.
+**/.git
+**/.env
+**/.env.*
+**/*.env
+**/.ssh
+**/.aws
+**/.netrc
+**/.npmrc
+**/*.session
+**/*.session-*
+**/cookies.txt
+**/cookies.json
+**/id_rsa
+**/id_ed25519
+**/id_ecdsa
+**/*.key
+**/*.p12
+**/*.pfx
+**/*private*.pem
+**/memory
+**/secrets
+**/*.log
+**/backups

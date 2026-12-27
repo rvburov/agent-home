@@ -1,0 +1,37 @@
+name: Privacy review
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  privacy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Review history with the trusted base scanner
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          # For the initial installation the previous revision has no scanner.
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]] || {
+            [[ -n "$BASE" && ! "$BASE" =~ ^0+$ ]] &&
+            git cat-file -e "$BASE:scripts/privacy-review.py" 2>/dev/null
+          }; then
+            git show "$BASE:scripts/privacy-review.py" > "$RUNNER_TEMP/review.py"
+            python3 -I "$RUNNER_TEMP/review.py" history
+          fi
+          python3 -I scripts/privacy-review.py history
+      - name: Run synthetic privacy tests
+        run: python3 -I -m unittest discover -s tests -v
