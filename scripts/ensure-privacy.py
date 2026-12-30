@@ -55,7 +55,7 @@ def replace(path, data, mode):
             tmp.unlink(missing_ok=True)
 
 
-def reconcile(hooks):
+def reconcile(hooks, *, check=False):
     sources = {"agent-home-review.py": "privacy-review.py", "agent-home-python.sh": "run-python.sh",
                **dict.fromkeys(HOOKS, "privacy-hook.sh")}
     desired = {name: (SOURCE / source).read_bytes().replace(b"\r\n", b"\n")
@@ -83,11 +83,15 @@ def reconcile(hooks):
                 continue
         pending.append(name)
 
+    if check:
+        require(not pending, "хуки или скрипты отсутствуют, устарели или недоступны.")
+
     for name in pending:
         replace(hooks / name, desired[name], 0o700 if name in HOOKS else 0o600)
     expected = {key: digest(data) for key, data in desired.items()}
     state = json.dumps({"format": "agent-home-v1", "files": expected}, sort_keys=True).encode()
     changed = bool(pending) or not manifest.exists() or manifest.read_bytes() != state
+    require(not (check and changed), "файл контрольных сумм отсутствует или устарел.")
     if changed:
         replace(manifest, state, 0o600)
     for name, checksum in expected.items():
@@ -97,7 +101,7 @@ def reconcile(hooks):
     return changed
 
 
-def ensure_author():
+def ensure_author(*, check=False):
     safe = runpy.run_path(str(SOURCE / "privacy-review.py"))["safe_identity"]
     # A temporary override in the agent process must not mask the usual Git identity.
     env = {k: v for k, v in os.environ.items()
@@ -112,7 +116,7 @@ def ensure_author():
         return True
 
     changed = False
-    if not safe_pair(env):
+    if not check and not safe_pair(env):
         pattern = r"^(user|author|committer)\.(name|email)$"
         if all(git("config", scope, "--includes", "--get-regexp", pattern, optional=True) is None
                for scope in ("--local", "--worktree")):
@@ -126,7 +130,7 @@ def ensure_author():
 
 def main():
     require(sys.version_info >= (3, 9), "требуется Python 3.9+.")
-    require(sys.argv[1:] in ([], ["--hooks-only"]), "неизвестный режим.")
+    require(sys.argv[1:] in ([], ["--hooks-only"], ["--check"]), "неизвестный режим.")
     require(not any(os.environ.get(key) for key in ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE")),
             "явное переопределение рабочего репозитория. Проверьте контекст.")
     require(git("rev-parse", "--is-inside-work-tree") == b"true", "нужен рабочий репозиторий.")
@@ -136,8 +140,14 @@ def main():
     common = Path(os.fsdecode(git("rev-parse", "--path-format=absolute", "--git-common-dir")))
     hooks = common / "hooks"
     check_path(hooks, directory=True)
-    hooks.mkdir(exist_ok=True)
     lock = hooks / "agent-home-setup.lock"
+    if sys.argv[1:] == ["--check"]:
+        require(not os.path.lexists(lock), "установка занята.")
+        reconcile(hooks, check=True)
+        ensure_author(check=True)
+        print("Agent Home: хуки, скрипты и авторство в порядке.")
+        return
+    hooks.mkdir(exist_ok=True)
     for _ in range(50):
         try:
             lock.mkdir()

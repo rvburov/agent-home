@@ -9,7 +9,7 @@ description: Обязательная проверка личных данных
 сам выполняет нужный этап из корня целевого репозитория. Определи каталог
 Agent Home по прочитанному общему `AGENTS.md`. В примерах Bash `AGENT_HOME_DIR`
 указывает на эту локальную копию. Не ищи скрипт в проверяемом проекте.
-Нужны Python 3.9+ и Git с `cat-file --batch-command`. На macOS и Windows
+Нужны Python 3.9+ и Git с `cat-file --batch-command`. На Linux, macOS и Windows
 сначала выполни [автонастройку](../../rules/automatic-setup.md). Для команд
 ниже вместо `python3 -I` в Bash можно использовать
 `sh "$AGENT_HOME_DIR/scripts/run-python.sh"` (в Windows через Git Bash).

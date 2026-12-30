@@ -51,4 +51,6 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Check initial setup, updates and Git operations in temporary clones
         shell: bash
-        run: sh scripts/run-python.sh -B -m unittest discover -s tests -p test_auto_setup.py -v
+        run: |
+          sh scripts/run-python.sh -B -m unittest discover -s tests -p test_auto_setup.py -v
+          sh scripts/run-python.sh -B -m unittest discover -s tests -p test_doctor.py -v
