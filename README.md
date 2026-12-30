@@ -24,12 +24,14 @@ agent-home/
 │   ├── multi-agent-development.md
 │   └── memory.md
 ├── scripts/
+│   ├── bootstrap.py
 │   ├── doctor.py
 │   ├── ensure-privacy.py
 │   ├── install-privacy-hooks.sh
 │   ├── privacy-hook.sh
 │   ├── privacy-review.py
 │   ├── run-python.sh
+│   ├── start.py
 │   ├── worktree_cleanup.py
 │   └── worktree.sh
 ├── skills/
@@ -45,6 +47,7 @@ agent-home/
 │   └── update-memory/SKILL.md
 ├── tests/
 │   ├── test_auto_setup.py
+│   ├── test_bootstrap.py
 │   ├── test_doctor.py
 │   ├── test_privacy_review.py
 │   └── test_worktree_cleanup.py
@@ -76,7 +79,25 @@ agent-home/
 `@AGENTS.md`. Другому клиенту нужно передать входной
 файл через поддерживаемый им механизм инструкций.
 
-Чтобы запускать клиент из любого проекта, добавьте в пользовательские
+Для подключения сразу нескольких клиентов на Linux, macOS и Windows
+выполните один раз из доверенного основного клона Agent Home в Bash
+(на Windows — Git Bash)
+
+```bash
+sh scripts/run-python.sh scripts/bootstrap.py install
+```
+
+В PowerShell подойдёт `py -3 -I -X utf8 scripts/bootstrap.py install`.
+[Установщик](scripts/bootstrap.py) добавит блок в пользовательские инструкции
+обнаруженных профилей Codex и Claude Code. Он сохранит резервные копии
+и поставит [помощник](scripts/start.py) вне репозитория. При первом запросе
+в новом сеансе агент должен вызвать помощник. Тогда после переноса клона
+в пределах диска путь можно восстановить, а новые профили подключить
+без повторной настройки. Для дополнительных клиентов и общих файлов
+предусмотрены [отдельные параметры](rules/automatic-setup.md#одна-установка-на-компьютер).
+Вызов зависит от выполнения инструкций агентом. Фоновой службы нет.
+
+Для ручного подключения без помощника добавьте в пользовательские
 инструкции (`~/.codex/AGENTS.md` или `~/.claude/CLAUDE.md` при стандартной
 установке) просьбу в начале задачи читать только входной `AGENTS.md` по
 абсолютному пути к вашей копии Agent Home. Укажите, что ссылки отсчитываются

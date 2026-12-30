@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import subprocess
 import sys
 
@@ -13,7 +14,7 @@ RULES = ("AGENTS.md", "rules/automatic-setup.md", "rules/privacy-and-secrets.md"
          "rules/git-workflow.md", "skills/privacy-review/SKILL.md")
 
 
-def clients():
+def clients(*, registered=True):
     home = Path.home()
     codex = Path(os.getenv("CODEX_HOME") or home / ".codex")
     override = codex / "AGENTS.override.md"
@@ -31,7 +32,10 @@ def clients():
             if entry is None:
                 paths.pop(name, None)
             elif isinstance(entry, str) and entry.strip() and "\0" not in entry:
-                paths[name] = home / Path(entry).expanduser()
+                if registered:
+                    paths[name] = home / Path(entry).expanduser()
+                else:
+                    paths.pop(name, None)
             else:
                 raise ValueError
     if not paths:
@@ -48,6 +52,11 @@ def reference(path, allow_import=True):
     if path.resolve() == ROOT / "AGENTS.md":
         return True, "файл связан с AGENTS.md"
     body = path.read_text(encoding="utf-8-sig").replace("\\", "/")
+    if "<!-- agent-home:begin -->" in body or "<!-- agent-home:end -->" in body:
+        bootstrap = runpy.run_path(str(ROOT / "scripts/bootstrap.py"))
+        if bootstrap["connected"](body):
+            return True, "помощник связан с этой копией"
+        return False, "проверьте локальное подключение Agent Home"
     for filename in ("AGENTS.md", "CLAUDE.md"):
         target = ROOT / filename
         if not target.is_file():

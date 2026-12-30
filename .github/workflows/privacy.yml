@@ -54,3 +54,4 @@ jobs:
         run: |
           sh scripts/run-python.sh -B -m unittest discover -s tests -p test_auto_setup.py -v
           sh scripts/run-python.sh -B -m unittest discover -s tests -p test_doctor.py -v
+          sh scripts/run-python.sh -B -m unittest discover -s tests -p test_bootstrap.py -v
