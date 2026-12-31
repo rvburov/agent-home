@@ -23,6 +23,12 @@ class PrivacyReview(unittest.TestCase):
         for role in ("AUTHOR", "COMMITTER"):
             for key, value in AUTHOR.items():
                 self.env[f"GIT_{role}_{key}"] = value
+        self.bash = "bash"
+        if os.name == "nt":
+            # A bare bash.exe can resolve to the Windows WSL launcher.
+            git_dir = Path(self.git("--exec-path"))
+            self.bash = next(p / "usr/bin/bash.exe" for p in git_dir.parents
+                             if (p / "usr/bin/bash.exe").is_file())
         self.git("init", "-q", "--initial-branch=main")
 
     def git(self, *args):
@@ -247,7 +253,7 @@ class PrivacyReview(unittest.TestCase):
 
     def run_git_check(self, command, success=True):
         if str(command[0]).endswith(".sh"):
-            command = ["bash", Path(command[0]).as_posix(), *command[1:]]
+            command = [self.bash, Path(command[0]).as_posix(), *command[1:]]
         result = subprocess.run(command, cwd=self.repo, env=self.env, capture_output=True, encoding="utf-8")
         output = result.stdout + result.stderr
         self.assertNotIn(MARKER, output)

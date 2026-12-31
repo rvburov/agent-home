@@ -25,11 +25,17 @@ class CleanupTest(unittest.TestCase):
                         GIT_AUTHOR_NAME="Project Bot", GIT_COMMITTER_NAME="Project Bot",
                         GIT_AUTHOR_EMAIL="project-bot@example.invalid",
                         GIT_COMMITTER_EMAIL="project-bot@example.invalid")
+        self.bash = "bash"
+        if os.name == "nt":
+            # A bare bash.exe can resolve to the Windows WSL launcher.
+            git_dir = Path(self.git("--exec-path"))
+            self.bash = next(p / "usr/bin/bash.exe" for p in git_dir.parents
+                             if (p / "usr/bin/bash.exe").is_file())
         self.git("init", "-q", "--initial-branch=release/current")
         (self.repo / ".gitignore").write_text(".env\nbuild/\n__pycache__/\n")
         self.git("add", ".gitignore")
         self.git("commit", "-qm", "base")
-        if not shutil.which("lsof"):
+        if os.name != "nt" and not shutil.which("lsof"):
             # Simulate a free folder on runners without lsof. The busy test uses real lsof.
             tool = self.repo.parent / "lsof"
             tool.write_text("#!/bin/sh\nexit 1\n")
@@ -41,7 +47,7 @@ class CleanupTest(unittest.TestCase):
                                        stderr=subprocess.DEVNULL).decode().strip()
 
     def command(self, *args, ok=True):
-        result = subprocess.run(["bash", SCRIPT.as_posix(), *args], cwd=self.repo, env=self.env,
+        result = subprocess.run([self.bash, SCRIPT.as_posix(), *args], cwd=self.repo, env=self.env,
                                 encoding="utf-8", capture_output=True, timeout=45)
         output = result.stdout + result.stderr
         self.assertNotIn(str(self.repo), output)
@@ -50,7 +56,7 @@ class CleanupTest(unittest.TestCase):
 
     def setup_remote(self):
         self.git("init", "--bare", "-q", "--initial-branch=release/current", self.remote)
-        self.git("remote", "add", "origin", self.remote)
+        self.git("remote", "add", "origin", self.remote.as_posix())
         self.git("push", "-q", "origin", "release/current")
 
     def code(self, side="local"):
