@@ -118,10 +118,22 @@ def ensure_author(*, check=False):
     changed = False
     if not check and not safe_pair(env):
         pattern = r"^(user|author|committer)\.(name|email)$"
-        if all(git("config", scope, "--includes", "--get-regexp", pattern, optional=True) is None
-               for scope in ("--local", "--worktree")):
-            git("config", "--local", "user.name", "Project Bot")
-            git("config", "--local", "user.email", "project-bot@example.invalid")
+        try:
+            scopes = ["--local"]
+            # Git rejects --worktree in multi-worktree clones without this extension.
+            if git("config", "--local", "--bool", "--get", "extensions.worktreeConfig",
+                   optional=True) == b"true":
+                scopes.append("--worktree")
+            explicit = any(git("config", scope, "--includes", "--get-regexp", pattern,
+                               optional=True) is not None for scope in scopes)
+        except subprocess.CalledProcessError:
+            raise SystemExit("Agent Home: хуки активны. Не удалось прочитать настройки авторства Git.")
+        if not explicit:
+            try:
+                git("config", "--local", "user.name", "Project Bot")
+                git("config", "--local", "user.email", "project-bot@example.invalid")
+            except subprocess.CalledProcessError:
+                raise SystemExit("Agent Home: хуки активны. Не удалось завершить запись авторства Git.")
             changed = True
     require(safe_pair(env) and safe_pair(os.environ),
             "хуки активны. Проверьте авторство перед коммитом. Явные настройки сохранены.")

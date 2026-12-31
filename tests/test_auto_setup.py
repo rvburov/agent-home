@@ -144,6 +144,37 @@ class AutoSetup(unittest.TestCase):
         self.start(cwd=self.root, ok=False)
         self.assertFalse((self.root / ".git").exists())
 
+    def new_worktree(self):
+        self.git("commit", "--allow-empty", "-qm", "base")
+        other = self.root / "linked"
+        self.git("worktree", "add", "-q", "-b", "agent/demo", other)
+        return other
+
+    def test_initial_setup_after_worktree_add(self):
+        other = self.new_worktree()
+        for folder in (other, self.project):
+            self.start(folder)
+            self.run_at([sys.executable, "-I", SCRIPTS / "ensure-privacy.py", "--check"], cwd=folder)
+            self.assertEqual(self.git("config", "--local", "user.name", cwd=folder), "Project Bot")
+        self.assertEqual(self.git("config", "--global", "user.name"), MARKER)
+        self.git("config", "--local", "--get", "extensions.worktreeConfig", ok=False)
+
+    def test_worktree_identity_preserved(self):
+        other = self.new_worktree()
+        self.git("config", "--local", "extensions.worktreeConfig", "true")
+        self.git("config", "--worktree", "user.name", MARKER, cwd=other)
+        self.assertIn("авторство", self.start(other, ok=False))
+        self.git("config", "--local", "user.name", ok=False)
+        self.start()
+        self.assertEqual(self.git("config", "--worktree", "user.name", cwd=other), MARKER)
+        self.start(other, ok=False)
+
+    def test_author_config_failure_is_not_ignored(self):
+        lock = self.project / ".git/config.lock"
+        lock.write_text(MARKER)
+        self.assertIn("запись авторства Git", self.start(ok=False))
+        self.assertEqual(lock.read_text(), MARKER)
+
     def test_linked_worktree_and_busy_file(self):
         self.start()
         self.git("commit", "--allow-empty", "-qm", "base")

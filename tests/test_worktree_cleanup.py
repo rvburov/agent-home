@@ -41,8 +41,8 @@ class CleanupTest(unittest.TestCase):
                                        stderr=subprocess.DEVNULL).decode().strip()
 
     def command(self, *args, ok=True):
-        result = subprocess.run([SCRIPT, *args], cwd=self.repo, env=self.env,
-                                text=True, capture_output=True, timeout=45)
+        result = subprocess.run(["bash", SCRIPT.as_posix(), *args], cwd=self.repo, env=self.env,
+                                encoding="utf-8", capture_output=True, timeout=45)
         output = result.stdout + result.stderr
         self.assertNotIn(str(self.repo), output)
         self.assertEqual(result.returncode == 0, ok, output)

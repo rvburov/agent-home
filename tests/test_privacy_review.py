@@ -30,7 +30,7 @@ class PrivacyReview(unittest.TestCase):
                                        stderr=subprocess.DEVNULL).decode().strip()
 
     def add(self, name, content):
-        (self.repo / name).write_text(content, encoding="utf-8")
+        (self.repo / name).write_bytes(content.encode("utf-8"))
         self.git("add", "--", name)
 
     def commit(self, message="fixture"):
@@ -38,8 +38,8 @@ class PrivacyReview(unittest.TestCase):
         return self.git("rev-parse", "HEAD")
 
     def review(self, status, *args):
-        result = subprocess.run([sys.executable, "-I", SCRIPT, *args],
-                                cwd=self.repo, env=self.env, capture_output=True, text=True)
+        result = subprocess.run([sys.executable, "-I", "-X", "utf8", SCRIPT, *args],
+                                cwd=self.repo, env=self.env, capture_output=True, encoding="utf-8")
         output = result.stdout + result.stderr
         self.assertNotIn(MARKER, output)
         self.assertNotIn(str(self.repo), output)
@@ -69,6 +69,84 @@ class PrivacyReview(unittest.TestCase):
         self.review(0, "range", base)
         for args in (("range", base, tip), ("history",)):
             self.assertIn(bad[:12], self.review(1, *args))
+
+    def test_mobile_source_and_templates(self):
+        self.add("App.kt", "\n".join([
+            "fun open(session" + ": MobileSession, secret" + ": Boolean) = Unit",
+            "open(session" + " = session, secret" + " = true)",
+            "val password" + " = hash(pin)",
+            "val callback = session" + "::close",
+        ]))
+        self.add("App.swift", "\n".join([
+            "func copy(secret" + ": Bool, session" + ": Session?) {}",
+            "let password" + " = Array(pin.utf8)",
+            'let address' + ' = apiRoot + "/import/sms"',
+            'let address' + ' = "$API_ROOT/import/sms"',
+            'copy(secret' + ': false, session' + ': session)',
+        ]))
+        self.add("App.ts", "function open(token" + ": string, apiKey" + ": Options) {}")
+        for ext in ("json", "xcstrings"):
+            self.add("Strings." + ext, '{\n  "ai.apiKey"' + ': {\n  },\n  "ai.tokens"' + ': [\n  ]\n}')
+        self.add("Doc.md", "DELETE /admin/" + "users/:id\n- **Address" + ":** " + "\x60{{url}}\x60")
+        self.review(0, "staged")
+        self.commit()
+        self.review(0, "history")
+
+    def test_nested_assignments_and_literals(self):
+        quoted = '"' + MARKER + '"'
+        bad = [
+            "val apiKey" + " = " + quoted,
+            "val config = mapOf(token" + ": " + quoted + ")",
+            'headers = mapOf("apiKey"' + ' to ' + quoted + ')',
+            'val config = mapOf("token"' + ': ' + quoted + ')',
+            "val password" + " = 123456",
+            "val password" + " = " + quoted,
+            "val secret" + ": String = " + quoted,
+            "val token" + " = " + MARKER,
+        ]
+        self.add("App.kt", "\n".join(bad))
+        self.add("data.yml", "token" + ": " + MARKER)
+        self.add("data.json", '{"session"' + ': ' + quoted + '}')
+        self.add("settings.ini", "password" + "=plainword")
+        self.add("App.swift", 'var name' + ' = "Synthetic Person"')
+        self.add("paths", "\n".join(prefix + MARKER for prefix in
+                                    ("/" + "Users/", "/" + "home/", "C:" + "\\uSeRs\\")))
+        report = self.review(1, "staged")
+        for n in range(1, len(bad) + 1):
+            self.assertIn(f"App.kt · {n}\n", report)
+        for n in (1, 2, 3):
+            self.assertIn(f"paths · {n}\n", report)
+        for path in ("data.yml", "data.json", "settings.ini", "App.swift"):
+            self.assertIn(path + " · 1\n", report)
+
+    def test_only_added_lines_in_modified_files(self):
+        self.git("config", "core.autocrlf", "false")
+        old = "token" + "=" + MARKER + "\r\n"
+        self.add("config", "a\r\n" + old + "b\r\nc\r\nd\r\n")
+        base = self.commit()
+        self.add("config", old + "b\r\nnew\r\nd\r\n")
+        self.review(0, "staged")
+        clean = self.commit()
+        self.review(0, "range", base, clean)
+        self.assertIn("config · 1", self.review(1, "history"))
+        self.add("config", old + "b\r\nnew\r\nd\r\n" + old)
+        (self.repo / "config").write_text("clean")
+        report = self.review(1, "staged")
+        self.assertIn("config · 5", report)
+        self.assertNotIn("config · 1", report)
+        introduced = self.commit()
+        self.add("config", old + "b\r\nnew\r\nd\r\n")
+        tip = self.commit()
+        self.assertIn(introduced[:12], self.review(1, "range", base, tip))
+        self.git("mv", "config", "renamed")
+        self.assertIn("renamed · 1", self.review(1, "staged"))
+
+    def test_old_sample_still_requires_review(self):
+        sample = "API_KEY" + "=xy\n"
+        self.add(".env.example", sample)
+        self.commit()
+        self.add(".env.example", sample + "PORT=8080\n")
+        self.assertIn("заполненное поле", self.review(1, "staged"))
 
     def test_actual_identities_and_message(self):
         self.add("a", "ok")
@@ -168,7 +246,9 @@ class PrivacyReview(unittest.TestCase):
         self.assertIn("заполненное поле", self.review(1, "range", base))
 
     def run_git_check(self, command, success=True):
-        result = subprocess.run(command, cwd=self.repo, env=self.env, capture_output=True, text=True)
+        if str(command[0]).endswith(".sh"):
+            command = ["bash", Path(command[0]).as_posix(), *command[1:]]
+        result = subprocess.run(command, cwd=self.repo, env=self.env, capture_output=True, encoding="utf-8")
         output = result.stdout + result.stderr
         self.assertNotIn(MARKER, output)
         self.assertEqual(result.returncode == 0, success)
@@ -179,7 +259,7 @@ class PrivacyReview(unittest.TestCase):
         self.commit()
         remote = self.repo / ".git" / "destination.git"
         self.git("init", "-q", "--bare", str(remote))
-        self.git("remote", "add", "origin", str(remote))
+        self.git("remote", "add", "origin", remote.as_posix())
         self.run_git_check([ROOT / "scripts/install-privacy-hooks.sh"])
         self.git("push", "-q", "origin", "main")
         self.add(".env.example", "API_KEY=" + MARKER)
@@ -201,6 +281,40 @@ class PrivacyReview(unittest.TestCase):
         for dest in ("main", "new-branch"):
             report = self.run_git_check(["git", "push", "-q", "origin", "HEAD:" + dest], False)
             self.assertIn("секретное поле", report)
+
+    def test_new_branch_uses_only_confirmed_published_history(self):
+        # Seed an already published legacy finding before installing hooks.
+        old = "token" + "=" + MARKER + "\n"
+        self.add("config", old)
+        self.commit()
+        remote = self.repo / ".git" / "established.git"
+        other = self.repo / ".git" / "new.git"
+        for path in (remote, other):
+            self.git("init", "-q", "--bare", "--initial-branch=main", path.as_posix())
+        self.git("remote", "add", "origin", remote.as_posix())
+        self.git("push", "-q", "origin", "main")
+        self.run_git_check([ROOT / "scripts/install-privacy-hooks.sh"])
+        self.add("config", old + "ok\n")
+        self.commit()
+        self.git("push", "-q", "origin", "HEAD:refs/heads/feature")
+        self.git("push", "-q", "origin", "main")
+        # A different push URL must never inherit the fetch server's clean range.
+        self.git("remote", "set-url", "--push", "origin", other.as_posix())
+        failed = self.run_git_check(["git", "push", "-q", "origin", "main"], False)
+        self.assertIn("секретное поле", failed)
+        self.git("remote", "set-url", "origin", other.as_posix())
+        failed = self.run_git_check(["git", "push", "-q", "origin", "main"], False)
+        self.assertIn("секретное поле", failed)
+        self.assertEqual(self.git("--git-dir", other.as_posix(), "branch", "--list"), "")
+        # A new branch on a populated server must still check intermediate commits.
+        self.git("remote", "add", "known", remote.as_posix())
+        self.add("config", old + "ok\n" + old)
+        self.git("-c", "core.hooksPath=" + os.devnull, "commit", "-qm", "import")
+        self.add("config", old + "ok\n")
+        self.commit()
+        failed = self.run_git_check(["git", "push", "-q", "known", "HEAD:refs/heads/another"], False)
+        self.assertIn("config · 3", failed)
+        self.assertNotIn("config · 1", failed)
 
     def test_existing_hook_is_preserved(self):
         hook = self.repo / ".git/hooks/pre-push"

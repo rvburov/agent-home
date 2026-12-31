@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline review of Git objects. No worktree reads, external scanners or value output."""
+"""Local Git object review. Only a new branch may query the push target's HEAD."""
 
 import os
 import re
@@ -27,9 +27,15 @@ SENSITIVE = re.compile(
     r"(?:private|signing|auth|jwt|encryption|app)[_-]?key|api[_-]?hash|"
     r"cookie|session(?:[_-]?(?:id|string|data|key|file))?$|authorization$|telegram[_-]?api[_-]?id$|"
     r"(?:database|db|redis|postgres|mongo(?:db)?)[_-]?(?:url|uri|dsn)$|^dsn$", re.I)
-ASSIGN = re.compile(
-    r"""(?<![\w-])["']?([a-zA-Z_а-яА-ЯёЁ][\w.-]*)["']?\s*(?:=|:)\s*"""
-    r"""(?:"([^"]*)"|'([^']*)'|([^\s,;'"#]+))""")
+# Consume only the key and separator so nested assignments remain visible.
+ASSIGN = re.compile(r"""(?<![\w-])["']?([a-zA-Z_а-яА-ЯёЁ][\w.-]*)["']?\s*(?:=|:)\s*""")
+KOTLIN_PAIR = re.compile(r"""["']([\w.-]+)["']\s+to\s+""")
+VALUE = re.compile(r"""(?:"([^"]*)"|'([^']*)'|([^\s,;'"#]+))""")
+SOURCE = {".kt", ".kts", ".swift", ".java", ".ts", ".tsx", ".js", ".jsx", ".mjs",
+          ".cjs", ".py", ".go", ".rs", ".cs", ".dart", ".c", ".cpp", ".h", ".rb", ".php"}
+REFERENCE = re.compile(r"\.?[A-Za-z_$][\w$]*(?:\??\.[\w$]+)*[?!]?(?:[)\]}]*|\(.*)")
+TYPE_DEFAULT = re.compile(r"[\w.$?<>\[\], ]+=(?!=|>)\s*")
+ADDRESS_TEMPLATE = re.compile(r"\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})(?:/[\w.-]{1,15})+")
 EMAIL = re.compile(r"(?<![\w.+%-])[\w.+%-]+@([\w-]+(?:\.[\w-]+)+)")
 PATTERNS = {
     "закрытый ключ": r"-----BEGIN (?:[A-Z0-9 -]+ )?PRIVATE KEY(?: BLOCK)?-----|PuTTY-User-Key-File-\d+:",
@@ -37,7 +43,7 @@ PATTERNS = {
     "токен API": r"\b(?:gh[pousr]_[a-zA-Z0-9]{25,}|github_pat_[\w]{30,}|"
                  r"sk-(?:proj-)?[\w-]{20,}|AKIA[A-Z0-9]{16}|AIza[\w-]{30,}|xox[baprs]-[\w-]{15,})",
     "токен сессии": r"\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,}",
-    "личный путь": r"(?i)(?:/(?:home|Users)/|[a-z]:[\\/]+Users[\\/]+)(?![<$%{])[^/\\\s]+",
+    "личный путь": r"(?:/(?:home|Users)/|(?i:[a-z]:[\\/]+Users[\\/]+))(?![<$%{:])[^/\\\s]+",
     "телефон": r"(?<!\w)(?:\+\d|[78](?=[ -]?\(?\d{3}[ )-])|[78](?=\d{10}\b))"
                r"(?:[ ().-]*\d){7,14}(?!\d)",
     "ФИО в тексте": r"\b[А-ЯЁ][а-яё]+ [А-ЯЁ][а-яё]+ [А-ЯЁ][а-яё]+(?:вич|вна|ична)\b",
@@ -61,7 +67,33 @@ def is_public(key, value):
     return key.upper().endswith("PUBLIC_KEY") and PUBLIC.match(value)
 
 
-def kinds(line, sample=False):
+def code_reference(value):
+    # Do not exempt numeric PINs or long alphanumeric literals.
+    if any(len(part) >= 16 and re.search("[0-9]", part) and re.search("[A-Za-z]", part)
+           for part in re.findall(r"[\w$]+", value)):
+        return False
+    return value in ("(", "{", "[") or bool(REFERENCE.fullmatch(value))
+
+
+def assignments(line, suffix):
+    patterns = (ASSIGN, KOTLIN_PAIR) if suffix in (".kt", ".kts") else (ASSIGN,)
+    for pattern in patterns:
+        for key in pattern.finditer(line):
+            start = key.end()
+            if suffix in SOURCE and line[start - 1:start + 1] == "::":
+                continue  # Kotlin bound method reference, not a field.
+            value = VALUE.match(line, start)
+            if value:
+                yield key[1], value
+            if suffix in SOURCE and key[0].rstrip().endswith(":"):
+                typed = TYPE_DEFAULT.match(line, start)
+                if typed:
+                    default = VALUE.match(line, typed.end())
+                    if default:
+                        yield key[1], default
+
+
+def kinds(line, sample=False, suffix=""):
     for label, pattern in PATTERNS.items():
         if pattern.search(line):
             yield label
@@ -87,19 +119,26 @@ def kinds(line, sample=False):
                 yield "заполненное поле .env.example"
             return
 
-    for match in ASSIGN.finditer(line):
-        key = match[1]
-        value = next(group for group in match.groups()[1:] if group is not None)
+    for key, match in assignments(line, suffix):
+        value = next(group for group in match.groups() if group is not None)
         if placeholder(value) or is_public(key, value):
             continue
+        if match[3] and not sample:
+            if value.startswith(("os.getenv(", "os.environ[", "process.env.")) or value in (
+                    "None", "null", "undefined"):
+                continue
+            if suffix in SOURCE and code_reference(value):
+                continue
+            if suffix in (".json", ".xcstrings") and value in ("{", "["):
+                continue
         if PROFILE.fullmatch(key) and value not in ("Demo User", "Demo Address"):
-            yield "личные данные профиля"
-        if SENSITIVE.search(key):
-            if not sample and match[4] and (
-                value.startswith(("os.getenv(", "os.environ[", "process.env."))
-                or value in ("None", "null", "undefined")
+            if key.lower() == "address" and (
+                ADDRESS_TEMPLATE.fullmatch(value)
+                or (value == "**" and re.match(r"\s*\x60?\{\{\w+\}\}", line[match.end():]))
             ):
                 continue
+            yield "личные данные профиля"
+        if SENSITIVE.search(key):
             yield "секретное поле или сессия"
 
 
@@ -137,6 +176,36 @@ def read_blob(batch, oid):
     return data
 
 
+def published_head(remote):
+    # A zero old OID means the destination ref is new, not necessarily the repo.
+    # Never trust cached tracking refs to establish prior publication.
+    try:
+        result = subprocess.run(["git", "ls-remote", "--symref", "--", remote, "HEAD"],
+                                stdin=subprocess.DEVNULL, capture_output=True, timeout=15, check=True)
+        lines = result.stdout.splitlines()
+        if len(lines) == 2 and re.fullmatch(rb"ref: refs/heads/\S+\tHEAD", lines[0]):
+            match = re.fullmatch(rb"([a-f0-9]{40}|[a-f0-9]{64})\tHEAD", lines[1])
+            if match:
+                return resolve(match[1].decode("ascii"))
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def added_ranges(old, new):
+    # Compare immutable blob IDs. No working-tree reads, path quoting or filters.
+    patch = git("diff", "--no-ext-diff", "--no-textconv", "--no-color", "--text",
+                "--unified=0", "--inter-hunk-context=0", old.decode(), new.decode())
+    hunks = re.finditer(rb"^@@ -[0-9]+(?:,[0-9]+)? \+([0-9]+)(?:,([0-9]+))? @@", patch, re.M)
+    found = False
+    for hunk in hunks:
+        found = True
+        start = int(hunk[1])
+        yield range(start, start + int(hunk[2] or b"1"))
+    if not found and old != new:
+        raise ValueError
+
+
 class Review:
     def __init__(self):
         self.failed = False
@@ -150,31 +219,43 @@ class Review:
         if not safe_identity(raw):
             self.report("непроверенное авторство", f"{location} · {role}")
 
-    def text(self, data, location, sample=False):
-        for number, line in enumerate(data.splitlines(), 1):
-            if len(line) > 65536:
+    def text(self, data, location, sample=False, suffix="", changes=None):
+        current = next(changes, None) if changes is not None else None
+        # Git counts LF only. Still check embedded CR and Unicode line separators.
+        for number, line in enumerate(data.split("\n"), 1):
+            if len(line.rstrip("\r")) > 65536:
                 self.report("слишком длинная строка", f"{location} · {number}")
                 continue
-            for label in sorted(set(kinds(line, sample))):
+            if changes is not None:
+                while current is not None and number >= current.stop:
+                    current = next(changes, None)
+                if current is None or number not in current:
+                    continue
+            labels = {label for part in line.splitlines() for label in kinds(part, sample, suffix)}
+            for label in sorted(labels):
                 self.report(label, f"{location} · {number}")
 
-    def files(self, diff, location, batch):
+    def files(self, diff, location, batch, full=False):
         records = iter(diff.split(b"\0")[:-1])
         for index, record in enumerate(records, 1):
-            _, mode, _, oid, status = record.split()
+            _, mode, old, oid, status = record.split()
             path = next(records).decode("utf-8", "replace")
             if status == b"D":
                 continue
-            if (oid, path) in self.seen:
-                continue
-            self.seen.add((oid, path))
             name = PurePosixPath(path).name.lower()
+            sample = name == ".env.example" or name.endswith(".env.example")
+            # --no-renames exposes new destinations as additions. Full reviews must
+            # not reuse a previous partial review of the same blob.
+            base = old if status == b"M" and not full and not sample else None
+            key = (base, oid, path, mode)
+            if key in self.seen:
+                continue
+            self.seen.add(key)
             if not re.fullmatch(r"[\w./ @+(),\[\]-]{1,180}", path) or any(kinds(path)):
                 where = f"{location} · файл №{index}"
                 self.report("проверьте имя файла", where)
             else:
                 where = f"{location} · {path}"
-            sample = name == ".env.example" or name.endswith(".env.example")
             if ((name.endswith(".env") or name.startswith(".env.")) and not sample
                     or name.endswith((".session", ".session-journal", ".session-shm", ".session-wal", ".p12", ".pfx"))
                     or name in ("id_rsa", "id_ed25519", "id_ecdsa", "cookies.txt", "cookies.json", ".netrc")):
@@ -191,11 +272,12 @@ class Review:
                 self.report("требуется проверка бинарного файла или LFS", where)
                 continue
             try:
-                self.text(data.decode("utf-8"), where, sample)
+                changes = added_ranges(base, oid) if base is not None else None
+                self.text(data.decode("utf-8"), where, sample, PurePosixPath(name).suffix, changes)
             except UnicodeDecodeError:
                 self.report("неизвестная кодировка", where)
 
-    def commit(self, oid, batch):
+    def commit(self, oid, batch, full):
         where = oid[:12]
         headers, message = git("cat-file", "commit", oid).split(b"\n\n", 1)
         for role in ("author", "committer"):
@@ -203,7 +285,7 @@ class Review:
                                    if line.startswith(role.encode() + b" ")), where)
         self.text(message.decode("utf-8", "replace"), f"{where} · сообщение")
         self.files(git("diff-tree", "--root", "-r", "-m", "--no-commit-id", "--raw",
-                       "--no-renames", "--no-abbrev", "--ignore-submodules=none", "-z", oid), where, batch)
+                       "--no-renames", "--no-abbrev", "--ignore-submodules=none", "-z", oid), where, batch, full)
 
     def tags(self):
         for oid in git("for-each-ref", "--format=%(objectname)", "refs/tags").decode("ascii").splitlines():
@@ -217,9 +299,10 @@ class Review:
                     self.text(line[4:].decode("utf-8", "replace"), f"{oid[:12]} · тег")
             self.text(message.decode("utf-8", "replace"), f"{oid[:12]} · аннотация")
 
-    def outgoing(self):
+    def outgoing(self, remote):
         # Git passes one local ref, local oid, remote ref and remote oid per line.
         refs = set()
+        published = None
         for row in sys.stdin.buffer:
             _, tip, destination, base = row.decode("utf-8").split()
             if not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", tip):
@@ -227,6 +310,12 @@ class Review:
             if not tip.strip("0"):
                 continue
             self.text(destination, "имя отправляемой ссылки")
+            if not base.strip("0") and destination.startswith("refs/heads/"):
+                if remote:
+                    published = published_head(remote)
+                    remote = None
+                if published:
+                    base = published
             if not base.strip("0") or destination.startswith("refs/tags/"):
                 self.tags()
                 refs.update(("--all", resolve(tip)))
@@ -248,8 +337,11 @@ class Review:
             return
         if git("rev-parse", "--is-shallow-repository").strip() != b"false":
             raise ValueError
-        if args == ["push"]:
-            for refs in self.outgoing():
+        if args[:1] == ["push"] and len(args) in (1, 2):
+            remote = args[1] if len(args) == 2 else None
+            if remote and not re.fullmatch(r"[A-Za-z0-9_.][A-Za-z0-9_.-]*", remote):
+                raise ValueError
+            for refs in self.outgoing(remote):
                 self.commits(refs, batch)
             return
         if args == ["history"]:
@@ -263,7 +355,7 @@ class Review:
 
     def commits(self, refs, batch):
         for oid in git("rev-list", *refs).decode("ascii").splitlines():
-            self.commit(oid, batch)
+            self.commit(oid, batch, full="--all" in refs)
 
 
 def main():

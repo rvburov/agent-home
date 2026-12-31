@@ -49,9 +49,6 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - name: Check initial setup, updates and Git operations in temporary clones
+      - name: Run all synthetic tests in temporary repositories
         shell: bash
-        run: |
-          sh scripts/run-python.sh -B -m unittest discover -s tests -p test_auto_setup.py -v
-          sh scripts/run-python.sh -B -m unittest discover -s tests -p test_doctor.py -v
-          sh scripts/run-python.sh -B -m unittest discover -s tests -p test_bootstrap.py -v
+        run: sh scripts/run-python.sh -B -m unittest discover -s tests -v
